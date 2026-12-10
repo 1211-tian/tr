@@ -136,10 +136,13 @@ void PendSV_Handler(void)
   * @param  None
   * @retval None
   */
+/* SysTick_Handler 已移到 systick.c 实现（1ms 时基），此处注释掉避免重复定义 */
+/*
 void SysTick_Handler(void)
 {
 
 }
+*/
 
 
 /******************************************************************************/
