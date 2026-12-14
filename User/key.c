@@ -1,59 +1,86 @@
 #include "key.h"
-#include "systick.h"
+#include "rgb.h"
+#include "beep.h"
 
-typedef struct {
-    GPIO_TypeDef *port;
-    uint16_t pin;
-    uint8_t raw, stable;
-    uint32_t t;
-} Key;
+/*
+ * 按键采用外部中断（EXTI）方式，不使用任何定时器，也不在主循环扫描。
+ * K1 = PA0 → EXTI0      → 自动闪开/关（开后每 0.5s 自动换色）
+ * K2 = PC13 → EXTI13    → 蜂鸣器响/停翻转
+ */
 
-static Key k1 = {GPIOA, GPIO_Pin_0,  1, 1, 0};
-static Key k2 = {GPIOC, GPIO_Pin_13, 1, 1, 0};
-
-static void KEY_InitOne(Key *k)
-{
-    k->raw = k->stable = GPIO_ReadInputDataBit(k->port, k->pin);
-    k->t = SysTick_GetTick();
-}
+/* EXTI 寄存器操作（工程未编译 stm32f10x_exti.c，故不用库函数） */
+#define EXTI_LINE0   (1UL << 0)
+#define EXTI_LINE13  (1UL << 13)
 
 void KEY_Init(void)
 {
-    RCC->APB2ENR |= RCC_APB2ENR_IOPAEN | RCC_APB2ENR_IOPCEN;
+    GPIO_InitTypeDef GPIO_InitStructure;
+    NVIC_InitTypeDef NVIC_InitStructure;
 
-    /* 外部已有 4.7K 上拉，这里再开内部上拉作双保险 */
-    /* PA0：上拉输入，CNF=10, MODE=00；ODR=1 开内部上拉 */
-    GPIOA->CRL &= ~(0xFU << 0);
-    GPIOA->CRL |=  (0x8U << 0);
-    GPIOA->BSRR = GPIO_BSRR_BS0;
+    /* 打开 GPIOA、GPIOC 和 AFIO 时钟（配外部中断必须开 AFIO） */
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOC | RCC_APB2Periph_AFIO, ENABLE);
 
-    /* PC13：上拉输入，CNF=10, MODE=00；ODR=1 开内部上拉 */
-    GPIOC->CRH &= ~(0xFU << ((13 - 8) * 4));
-    GPIOC->CRH |=  (0x8U << ((13 - 8) * 4));
-    GPIOC->BSRR = GPIO_BSRR_BS13;
+    /* K1：PA0 上拉输入（外部已有上拉，内部上拉作双保险） */
+    GPIO_InitStructure.GPIO_Pin   = KEY1_PIN;
+    GPIO_InitStructure.GPIO_Mode  = GPIO_Mode_IPU;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
+    GPIO_Init(KEY1_PORT, &GPIO_InitStructure);
 
-    KEY_InitOne(&k1);
-    KEY_InitOne(&k2);
+    /* K2：PC13 上拉输入 */
+    GPIO_InitStructure.GPIO_Pin = KEY2_PIN;
+    GPIO_Init(KEY2_PORT, &GPIO_InitStructure);
+
+    /* 把引脚映射到外部中断线：PA0→EXTI0，PC13→EXTI13 */
+    GPIO_EXTILineConfig(GPIO_PortSourceGPIOA, GPIO_PinSource0);
+    GPIO_EXTILineConfig(GPIO_PortSourceGPIOC, GPIO_PinSource13);
+
+    /* EXTI0 / EXTI13：下降沿触发 + 使能中断（直接写寄存器） */
+    EXTI->FTSR |= (EXTI_LINE0 | EXTI_LINE13);   /* 下降沿触发选择 */
+    EXTI->RTSR &= ~(EXTI_LINE0 | EXTI_LINE13);  /* 关上升沿 */
+    EXTI->IMR  |= (EXTI_LINE0 | EXTI_LINE13);   /* 中断使能（不使能事件） */
+    EXTI->PR   =  (EXTI_LINE0 | EXTI_LINE13);   /* 写1清掉上电时的残留标志 */
+
+    /* NVIC：使能两个中断通道 */
+    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
+
+    NVIC_InitStructure.NVIC_IRQChannel                   = EXTI0_IRQn;
+    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 2;
+    NVIC_InitStructure.NVIC_IRQChannelSubPriority        = 0;
+    NVIC_InitStructure.NVIC_IRQChannelCmd                = ENABLE;
+    NVIC_Init(&NVIC_InitStructure);
+
+    /* PC13 属于 EXTI15_10，中断向量是 EXTI15_10_IRQn */
+    NVIC_InitStructure.NVIC_IRQChannel = EXTI15_10_IRQn;
+    NVIC_Init(&NVIC_InitStructure);
 }
 
-/* 检测一次新的按下：20ms 消抖，只在按下沿触发 */
-static uint8_t KEY_Press(Key *k)
+/* 软件消抖：纯软件空操作延时，不依赖任何定时器 */
+static void KEY_Debounce(void)
 {
-    uint8_t v = GPIO_ReadInputDataBit(k->port, k->pin);
-    if (v != k->raw) { k->raw = v; k->t = SysTick_GetTick(); }
-    if ((SysTick_GetTick() - k->t >= 20U) && (v != k->stable)) {
-        k->stable = v;
-        return (v == 0);   /* 按下接地为 0 */
+    volatile uint32_t i;
+    for (i = 0; i < 20000; i++) { __NOP(); }
+}
+
+/* EXTI0 中断服务函数：K1 按下 → 自动闪开/关 */
+void EXTI0_IRQHandler(void)
+{
+    if (EXTI->PR & EXTI_LINE0)
+    {
+        EXTI->PR = EXTI_LINE0;   /* 写1清中断标志 */
+        KEY_Debounce();
+        if (GPIO_ReadInputDataBit(KEY1_PORT, KEY1_PIN) == Bit_RESET)
+            RGB_AutoBlink_Toggle();
     }
-    return 0;
 }
 
-uint8_t KEY1_Pressed(void)
+/* EXTI15_10 中断服务函数：EXTI13(K2) 按下 → 蜂鸣器翻转 */
+void EXTI15_10_IRQHandler(void)
 {
-    return KEY_Press(&k1);
-}
-
-uint8_t KEY2_Pressed(void)
-{
-    return KEY_Press(&k2);
+    if (EXTI->PR & EXTI_LINE13)
+    {
+        EXTI->PR = EXTI_LINE13;
+        KEY_Debounce();
+        if (GPIO_ReadInputDataBit(KEY2_PORT, KEY2_PIN) == Bit_RESET)
+            BEEP_Toggle();
+    }
 }

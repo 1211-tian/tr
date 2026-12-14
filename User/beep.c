@@ -30,3 +30,14 @@ void BEEP_Off(void)
 {
     BEEP_OFF();
 }
+
+/* 蜂鸣器响/停翻转：K2 每按一次切换一次 */
+void BEEP_Toggle(void)
+{
+    static uint8_t beep_state = 0;
+    beep_state ^= 1;
+    if (beep_state)
+        BEEP_ON();
+    else
+        BEEP_OFF();
+}

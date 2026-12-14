@@ -12,5 +12,6 @@
 void BEEP_Init(void);
 void BEEP_On(void);
 void BEEP_Off(void);
+void BEEP_Toggle(void);   /* 响/停翻转 */
 
 #endif

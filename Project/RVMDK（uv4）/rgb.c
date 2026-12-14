@@ -1,40 +1,61 @@
-#include "rgb.h"
+#include "main.h"
 
-/* ????:R?G?B?RG?RB?GB?RGB */
-static const uint8_t color[7][3] = {
-    {1,0,0}, {0,1,0}, {0,0,1}, {1,1,0},
-    {1,0,1}, {0,1,1}, {1,1,1}
+/* RGB ????,??????? */
+#define RGB_R_PORT   GPIOB
+#define RGB_R_PIN    GPIO_PIN_0
+#define RGB_G_PORT   GPIOB
+#define RGB_G_PIN    GPIO_PIN_1
+#define RGB_B_PORT   GPIOB
+#define RGB_B_PIN    GPIO_PIN_5
+
+/* ?? RGB:??????????,???????? */
+#define RGB_ON      GPIO_PIN_RESET
+#define RGB_OFF     GPIO_PIN_SET
+
+/* ???:??? R G B,1=???? */
+static const uint8_t color_table[][3] = {
+    {0, 0, 0},   /* ? */
+    {1, 0, 0},   /* ? */
+    {0, 1, 0},   /* ? */
+    {0, 0, 1},   /* ? */
+    {1, 1, 0},   /* ? */
+    {0, 1, 1},   /* ? */
+    {1, 0, 1},   /* ? */
+    {1, 1, 1}    /* ? */
 };
-static uint8_t index = 0;   /* ?????? */
+#define COLOR_COUNT  (sizeof(color_table) / sizeof(color_table[0]))
+
+static uint8_t color_idx = 0;
+
+static void RGB_Set(uint8_t r, uint8_t g, uint8_t b)
+{
+    HAL_GPIO_WritePin(RGB_R_PORT, RGB_R_PIN, r ? RGB_ON : RGB_OFF);
+    HAL_GPIO_WritePin(RGB_G_PORT, RGB_G_PIN, g ? RGB_ON : RGB_OFF);
+    HAL_GPIO_WritePin(RGB_B_PORT, RGB_B_PIN, b ? RGB_ON : RGB_OFF);
+}
 
 void RGB_Init(void)
 {
-    RCC->APB2ENR |= RCC_APB2ENR_IOPBEN;
-    /* PB0/PB1/PB5 ???? 50MHz:CNF=00, MODE=11 */
-    GPIOB->CRL &= ~((0xFU << (0 * 4)) | (0xFU << (1 * 4)));
-    GPIOB->CRL |=  ((0x3U << (0 * 4)) | (0x3U << (1 * 4)));
-    /* PB5 ? CRH ?? 0~3 */
-    GPIOB->CRH &= ~(0xFU << 0);
-    GPIOB->CRH |=  (0x3U << 0);
-    /* ?????,????????? */
-    index = 0;
-    RGB_Set(color[index][0], color[index][1], color[index][2]);
+    GPIO_InitTypeDef gpio = {0};
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+
+    gpio.Pin   = RGB_R_PIN | RGB_G_PIN | RGB_B_PIN;
+    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull  = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOB, &gpio);
+
+    RGB_Set(0, 0, 0);   /* ???? */
 }
 
-void RGB_Set(uint8_t r, uint8_t g, uint8_t b)
-{
-    if (r) GPIOB->BRR = GPIO_BRR_BR5; else GPIOB->BSRR = GPIO_BSRR_BS5;
-    if (g) GPIOB->BRR = GPIO_BRR_BR0; else GPIOB->BSRR = GPIO_BSRR_BS0;
-    if (b) GPIOB->BRR = GPIO_BRR_BR1; else GPIOB->BSRR = GPIO_BSRR_BS1;
-}
-
-void RGB_Off(void)
-{
-    RGB_Set(0, 0, 0);
-}
-
+/* ???? K1 ????????,?? */
 void RGB_NextColor(void)
 {
-    index = (index + 1) % 7;
-    RGB_Set(color[index][0], color[index][1], color[index][2]);
+    color_idx++;
+    if (color_idx >= COLOR_COUNT)
+        color_idx = 0;
+
+    RGB_Set(color_table[color_idx][0],
+            color_table[color_idx][1],
+            color_table[color_idx][2]);
 }

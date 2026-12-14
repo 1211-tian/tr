@@ -1,26 +1,53 @@
+#include "key.h"
 #include "beep.h"
 
-#define BEEP_PORT   GPIOA
-#define BEEP_PIN    GPIO_Pin_8
-#define BEEP_ON()   (BEEP_PORT->BSRR = GPIO_BSRR_BS8)
-#define BEEP_OFF()  (BEEP_PORT->BSRR = GPIO_BSRR_BR8)
+/* rgb.c ?????,????????? */
+extern void RGB_NextColor(void);
 
-void BEEP_Init(void)
+void KEY_Init(void)
 {
-    RCC->APB2ENR |= RCC_APB2ENR_IOPAEN;
-    /* PA8 ???? 50MHz:CNF=00, MODE=11 */
-    GPIOA->CRH = (GPIOA->CRH & ~0x0000000FU) | 0x00000003U;
-    BEEP_OFF();
+    GPIO_InitTypeDef gpio = {0};
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+
+    /* K1:PA0 ????,????? */
+    gpio.Pin  = KEY1_PIN;
+    gpio.Mode = GPIO_MODE_IT_FALLING;
+    gpio.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(KEY1_PORT, &gpio);
+
+    /* K2:PA1 ?? */
+    gpio.Pin = KEY2_PIN;
+    HAL_GPIO_Init(KEY2_PORT, &gpio);
+
+    /* NVIC:???????? */
+    HAL_NVIC_SetPriority(EXTI0_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
+    HAL_NVIC_SetPriority(EXTI1_IRQn, 2, 0);
+    HAL_NVIC_EnableIRQ(EXTI1_IRQn);
 }
 
-void BEEP_On(void)
+/* ????:?????,???????? */
+static void KEY_Debounce(void)
 {
-    BEEP_ON();
+    volatile uint32_t i;
+    for (i = 0; i < 10000; i++) { __NOP(); }
 }
 
-void BEEP_Off(void)
-	BEEP_ON();
-	
+/* ?? EXTI ????????? */
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-    BEEP_OFF();
+    KEY_Debounce();
+
+    if (GPIO_Pin == KEY1_PIN)
+    {
+        /* ??????(???)?,?? RGB ?? */
+        if (HAL_GPIO_ReadPin(KEY1_PORT, KEY1_PIN) == GPIO_PIN_RESET)
+            RGB_NextColor();
+    }
+    else if (GPIO_Pin == KEY2_PIN)
+    {
+        /* K2 ????? */
+        if (HAL_GPIO_ReadPin(KEY2_PORT, KEY2_PIN) == GPIO_PIN_RESET)
+            BEEP_Toggle();
+    }
 }
