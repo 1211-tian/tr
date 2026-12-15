@@ -1,24 +1,29 @@
 #include "beep.h"
 
+/* 蜂鸣器接 PA8 */
 #define BEEP_PORT   GPIOA
 #define BEEP_PIN    GPIO_Pin_8
 
 #if BEEP_ACTIVE_LOW
-  /* 低电平响（S8550 PNP 驱动）：拉低 = 响，拉高 = 灭 */
-  #define BEEP_ON()   (BEEP_PORT->BSRR = GPIO_BSRR_BR8)
-  #define BEEP_OFF()  (BEEP_PORT->BSRR = GPIO_BSRR_BS8)
+  #define BEEP_ON()   (BEEP_PORT->BSRR = GPIO_BSRR_BR8)   /* 低电平响 */
+  #define BEEP_OFF()  (BEEP_PORT->BSRR = GPIO_BSRR_BS8)   /* 高电平灭 */
 #else
-  /* 高电平响：拉高 = 响，拉低 = 灭 */
-  #define BEEP_ON()   (BEEP_PORT->BSRR = GPIO_BSRR_BS8)
-  #define BEEP_OFF()  (BEEP_PORT->BSRR = GPIO_BSRR_BR8)
+  #define BEEP_ON()   (BEEP_PORT->BSRR = GPIO_BSRR_BS8)   /* 高电平响 */
+  #define BEEP_OFF()  (BEEP_PORT->BSRR = GPIO_BSRR_BR8)   /* 低电平灭 */
 #endif
 
 void BEEP_Init(void)
 {
-    RCC->APB2ENR |= RCC_APB2ENR_IOPAEN;
-    /* PA8 推挽输出 50MHz：CNF=00, MODE=11 */
-    GPIOA->CRH = (GPIOA->CRH & ~0x0000000FU) | 0x00000003U;
-    BEEP_OFF();
+    GPIO_InitTypeDef gpio;
+
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA, ENABLE);
+
+    gpio.GPIO_Pin   = BEEP_PIN;
+    gpio.GPIO_Mode  = GPIO_Mode_Out_PP;
+    gpio.GPIO_Speed = GPIO_Speed_50MHz;
+    GPIO_Init(BEEP_PORT, &gpio);
+
+    BEEP_OFF();   /* 上电默认关闭 */
 }
 
 void BEEP_On(void)
@@ -31,13 +36,11 @@ void BEEP_Off(void)
     BEEP_OFF();
 }
 
-/* 蜂鸣器响/停翻转：K2 每按一次切换一次 */
+/* 翻转：直接读输出数据寄存器判断当前电平，无需额外状态变量 */
 void BEEP_Toggle(void)
 {
-    static uint8_t beep_state = 0;
-    beep_state ^= 1;
-    if (beep_state)
-        BEEP_ON();
-    else
+    if (BEEP_PORT->ODR & BEEP_PIN)
         BEEP_OFF();
+    else
+        BEEP_ON();
 }

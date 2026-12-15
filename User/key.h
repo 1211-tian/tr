@@ -3,12 +3,9 @@
 
 #include "stm32f10x.h"
 
-/* 野火指南者：K1=PA0 → EXTI0，K2=PC13 → EXTI13，按下接地=低电平 */
-#define KEY1_PORT   GPIOA
-#define KEY1_PIN    GPIO_Pin_0
-#define KEY2_PORT   GPIOC
-#define KEY2_PIN    GPIO_Pin_13
+typedef void (*KEY_Callback)(void);
 
 void KEY_Init(void);
+void KEY_SetCallback(uint8_t key_id, KEY_Callback cb);   /* key_id: 1=K1(PA0), 2=K2(PC13) */
 
 #endif

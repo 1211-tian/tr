@@ -1,5 +1,10 @@
 #include "rgb.h"
 
+/* 引脚：PB5=R, PB0=G, PB1=B */
+#define RGB_R_PIN   GPIO_Pin_5
+#define RGB_G_PIN   GPIO_Pin_0
+#define RGB_B_PIN   GPIO_Pin_1
+
 /* 七种颜色：R、G、B、RG、RB、GB、RGB */
 static const uint8_t color[7][3] = {
     {1,0,0}, {0,1,0}, {0,0,1}, {1,1,0},
@@ -7,25 +12,22 @@ static const uint8_t color[7][3] = {
 };
 static uint8_t index = 0;   /* 当前颜色序号 */
 
-/* 自动闪状态 */
-static volatile uint8_t auto_blink_on = 0;   /* 自动闪开关 */
-static volatile uint16_t blink_ms = 0;       /* 毫秒计数 */
-#define BLINK_PERIOD_MS   500U                /* 每 0.5 秒换一次色 */
-
 void RGB_Init(void)
 {
-    RCC->APB2ENR |= RCC_APB2ENR_IOPBEN;
-    /* PB0/PB1/PB5 推挽输出 50MHz：CNF=00, MODE=11 */
-    GPIOB->CRL &= ~((0xFU << (0 * 4)) | (0xFU << (1 * 4)));
-    GPIOB->CRL |=  ((0x3U << (0 * 4)) | (0x3U << (1 * 4)));
-    /* PB5 在 CRH 的位 0~3 */
-    GPIOB->CRH &= ~(0xFU << 0);
-    GPIOB->CRH |=  (0x3U << 0);
-    /* 低电平点亮，上电显示第一种颜色 */
+    GPIO_InitTypeDef gpio;
+
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB, ENABLE);
+
+    gpio.GPIO_Pin   = RGB_R_PIN | RGB_G_PIN | RGB_B_PIN;
+    gpio.GPIO_Mode  = GPIO_Mode_Out_PP;
+    gpio.GPIO_Speed = GPIO_Speed_50MHz;
+    GPIO_Init(GPIOB, &gpio);
+
     index = 0;
     RGB_Set(color[index][0], color[index][1], color[index][2]);
 }
 
+/* 共阳低电平点亮：亮=BRR 拉低，灭=BSRR 拉高 */
 void RGB_Set(uint8_t r, uint8_t g, uint8_t b)
 {
     if (r) GPIOB->BRR = GPIO_BRR_BR5; else GPIOB->BSRR = GPIO_BSRR_BS5;
@@ -44,22 +46,11 @@ void RGB_NextColor(void)
     RGB_Set(color[index][0], color[index][1], color[index][2]);
 }
 
-/* K1 每按一次：开/关自动闪 */
-void RGB_AutoBlink_Toggle(void)
+/* 指定颜色：idx 0红 1绿 2蓝 3黄 4紫 5青 6白，越界按红色处理 */
+void RGB_Color(uint8_t idx)
 {
-    auto_blink_on ^= 1;
-    blink_ms = 0;   /* 重新开始计时 */
-}
-
-/* 由 SysTick 中断每 1ms 调用一次，累计到 500ms 换色 */
-void RGB_BlinkTick(void)
-{
-    if (!auto_blink_on)
-        return;
-
-    if (++blink_ms >= BLINK_PERIOD_MS)
-    {
-        blink_ms = 0;
-        RGB_NextColor();
-    }
+    if (idx >= 7)
+        idx = 0;
+    index = idx;
+    RGB_Set(color[index][0], color[index][1], color[index][2]);
 }

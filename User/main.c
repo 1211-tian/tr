@@ -1,210 +1,150 @@
-/**
- * main_allinone.c - 图片流程（纯寄存器版）
+#include "stm32f10x.h"
+#include "systick.h"
+#include "rgb.h"
+#include "beep.h"
+#include "key.h"
+#include "usart.h"
+
+/*
+ * ============================================================
+ * 任务一：SysTick 精准 500ms（自动模式）
+ *   SysTick 每 1ms 中断，主循环用 now - last >= 500 判断到点，
+ *   到点后 last += 500 推进，事件严格落在 500ms 整数倍，无累积漂移。
  *
- * 特点：只 include "stm32f10x.h" 一个头文件；USART/GPIO/NVIC 全部用寄存器
- *       直接操作，不调用 USART_Init 等库函数，因此不需要工程里添加
- *       stm32f10x_usart.c / stm32f10x_gpio.c 等库文件，也不需要 MicroLIB。
- *
- * 功能：USART1(PA9/PA10, 115200-8N1) 中断接收 -> 环形缓冲 -> 主循环回响；
- *       KEY1(PA0) 翻转 LED2(PB1)，KEY2(PC13) 翻转 BEEP(PB8)。
- * 兼容 Keil ARMCC V5（C90）：变量声明均在语句块开头。
+ * 任务二：USART1(PA9/PA10, 115200) 上位机命令控制
+ *   0 = 全关（灯灭 + 蜂鸣器灭，停自动）
+ *   1 = 红灯   2 = 蓝灯   3 = 绿灯   4 = 黄灯（手动点灯，停自动）
+ *   5 = 蜂鸣器响   6 = 蜂鸣器灭
+ *   7 = 恢复自动模式（灯 500ms 换色 + 蜂鸣器 500ms 响停）
+ *   任何点控命令(0~6)都会退出自动模式，7 重新进入。
+ * ============================================================
  */
 
-#include "stm32f10x.h"
+#define PERIOD_MS   500U      /* 精准 500ms 周期 */
 
-/* ================= 引脚配置（按你的开发板修改） ================= */
-#define LED2_PORT   GPIOB
-#define LED2_PIN    (1U << 1)     /* PB1 */
-#define BEEP_PORT   GPIOB
-#define BEEP_PIN    (1U << 8)     /* PB8 */
-#define KEY1_PORT   GPIOA
-#define KEY1_PIN    (1U << 0)     /* PA0，按下为高 */
-#define KEY2_PORT   GPIOC
-#define KEY2_PIN    (1U << 13)    /* PC13，按下为低 */
+static volatile uint8_t  s_auto_mode = 1;   /* 1=自动轮播模式，0=串口手动模式 */
+static          uint32_t s_rgb_last  = 0;   /* 上次换色时刻 */
+static          uint32_t s_beep_last = 0;   /* 上次响停翻转时刻 */
 
-#define KEY1_DOWN() ((KEY1_PORT->IDR & KEY1_PIN) != 0)
-#define KEY2_DOWN() ((KEY2_PORT->IDR & KEY2_PIN) == 0)
-
-#define RX_BUF_SIZE  128
-
-/* ================= 接收环形缓冲区 ================= */
-static volatile uint8_t  s_rx_buf[RX_BUF_SIZE];
-static volatile uint16_t s_rx_head = 0;
-static volatile uint16_t s_rx_tail = 0;
-
-/* ================= 软件延时 ================= */
-static void Delay_ms(uint32_t ms)
+/* 进入手动模式的公共处理：关掉自动、停下当前动作 */
+static void EnterManualMode(void)
 {
-    uint32_t i;
-    while (ms--)
+    s_auto_mode = 0;
+    BEEP_Off();   /* 关键：点灯等命令先把蜂鸣器关掉，避免它卡在上电自动模式时的“响”状态 */
+}
+
+/* 解析串口命令 */
+static void Command_Process(uint8_t ch)
+{
+    switch (ch)
     {
-        for (i = 0; i < 8000; i++)
-        {
-            __NOP();
-        }
+        case '0':                       /* 全关 */
+            EnterManualMode();
+            RGB_Off();
+            BEEP_Off();
+            break;
+        case '1':                       /* 红灯 */
+            EnterManualMode();
+            RGB_Color(0);
+            break;
+        case '2':                       /* 蓝灯 */
+            EnterManualMode();
+            RGB_Color(2);
+            break;
+        case '3':                       /* 绿灯 */
+            EnterManualMode();
+            RGB_Color(1);
+            break;
+        case '4':                       /* 黄灯 */
+            EnterManualMode();
+            RGB_Color(3);
+            break;
+        case '5':                       /* 蜂鸣器响 */
+            EnterManualMode();
+            BEEP_On();
+            break;
+        case '6':                       /* 蜂鸣器灭 */
+            EnterManualMode();
+            BEEP_Off();
+            break;
+        case '7':                       /* 恢复自动模式 */
+            s_auto_mode = 1;
+            s_rgb_last  = SysTick_GetTick();   /* 从此刻重新计 500ms */
+            s_beep_last = SysTick_GetTick();
+            break;
+        default:
+            break;                       /* 其他字符忽略 */
     }
 }
 
-/* ================= USART1 发送一字节（TXE = SR bit7） ================= */
-static void UART_SendByte(uint8_t ch)
+/* K1：在自动/手动之间切换（保留按键交互） */
+static void KEY1_Handler(void)
 {
-    USART1->DR = ch;
-    while ((USART1->SR & (1U << 7)) == 0)
+    s_auto_mode = !s_auto_mode;
+    if (s_auto_mode)
     {
+        s_rgb_last  = SysTick_GetTick();
+        s_beep_last = SysTick_GetTick();
+    }
+    else
+    {
+        RGB_Off();
+        BEEP_Off();
     }
 }
 
-static void UART_SendStr(const char *s)
+/* K2：手动开关蜂鸣器（不影响灯的自动轮播模式标志） */
+static void KEY2_Handler(void)
 {
-    while (*s != '\0')
-    {
-        UART_SendByte((uint8_t)(*s++));
-    }
+    static uint8_t beep_on = 0;
+    beep_on = !beep_on;
+    if (beep_on) BEEP_On();
+    else         BEEP_Off();
 }
 
-/* ================= 初始化：全部寄存器操作 ================= */
-static void Board_Init(void)
-{
-    /* 使能 AFIO / GPIOA / GPIOB / GPIOC / USART1 时钟 */
-    RCC->APB2ENR |= RCC_APB2ENR_AFIOEN | RCC_APB2ENR_IOPAEN |
-                    RCC_APB2ENR_IOPBEN | RCC_APB2ENR_IOPCEN |
-                    RCC_APB2ENR_USART1EN;
-
-    /* PA9 = TX：复用推挽输出 CNF=10 MODE=11 -> 0xB */
-    GPIOA->CRH &= ~(0xFU << 4);
-    GPIOA->CRH |=  (0xBU << 4);
-    /* PA10 = RX：浮空输入 CNF=01 MODE=00 -> 0x4 */
-    GPIOA->CRH &= ~(0xFU << 8);
-    GPIOA->CRH |=  (0x4U << 8);
-
-    /* PB1 LED2：推挽输出 50MHz */
-    GPIOB->CRL &= ~(0xFU << 4);
-    GPIOB->CRL |=  (0x3U << 4);
-    LED2_PORT->BSRR = LED2_PIN;      /* 灭 */
-
-    /* PB8 BEEP：推挽输出 50MHz */
-    GPIOB->CRH &= ~(0xFU << 0);
-    GPIOB->CRH |=  (0x3U << 0);
-    BEEP_PORT->BRR = BEEP_PIN;       /* 关 */
-
-    /* PA0 KEY1：上拉输入 */
-    GPIOA->CRL &= ~(0xFU << 0);
-    GPIOA->CRL |=  (0x8U << 0);
-    GPIOA->BSRR = KEY1_PIN;
-
-    /* PC13 KEY2：上拉输入（CRH bit20~23） */
-    GPIOC->CRH &= ~(0xFU << 20);
-    GPIOC->CRH |=  (0x8U << 20);
-    GPIOC->BSRR = KEY2_PIN;
-
-    /* USART1 波特率：72MHz / 115200 = 625 = 0x271 */
-    USART1->BRR = 0x271;
-    /* UE(bit13)=1, TE(bit3)=1, RE(bit2)=1, RXNEIE(bit5)=1 */
-    USART1->CR1 = (1U << 13) | (1U << 3) | (1U << 2) | (1U << 5);
-
-    /* NVIC 使能 USART1 中断 */
-    NVIC->ISER[USART1_IRQn >> 5] = (1U << (USART1_IRQn & 0x1FU));
-}
-
-/* ================= 串口接收中断：只写缓冲区 ================= */
-void USART1_IRQHandler(void)
-{
-    uint8_t ch;
-    uint16_t next;
-
-    if ((USART1->SR & (1U << 5)) != 0)     /* RXNE */
-    {
-        ch = (uint8_t)(USART1->DR & 0xFFU);
-        next = (s_rx_head + 1U) % RX_BUF_SIZE;
-        if (next != s_rx_tail)
-        {
-            s_rx_buf[s_rx_head] = ch;
-            s_rx_head = next;
-        }
-    }
-}
-
-/* ================= 主函数 ================= */
 int main(void)
 {
-    uint8_t ch;
-    uint8_t k1_last;
-    uint8_t k2_last;
-    uint8_t k1;
-    uint8_t k2;
-    uint8_t last_ch;
-    uint8_t has_data;
-    uint8_t echo_pending;
-    uint16_t idle_cnt;
+    uint32_t now;
+    uint8_t  ch;
 
-    Board_Init();
+    SysTick_Init();          /* 启动 1ms 精准时基 */
 
-    k1_last = 0;
-    k2_last = 0;
-    last_ch = 0;
-    has_data = 0;
-    echo_pending = 0;
-    idle_cnt = 0;
+    RGB_Init();
+    BEEP_Init();
+    KEY_Init();
+    USART1_Init();           /* 串口命令接收 */
+    KEY_SetCallback(1, KEY1_Handler);
+    KEY_SetCallback(2, KEY2_Handler);
 
-    UART_SendStr("\r\nTask 01: USART1 RXNE interrupt echo --- baud 115200.\r\n");
-    UART_SendStr("Type a letter & watch it back.\r\n");
-    UART_SendStr("KEY1 toggles LED2, KEY2 toggles BEEP (tasks heap).\r\n");
+    s_rgb_last  = SysTick_GetTick();
+    s_beep_last = SysTick_GetTick();
 
     while (1)
     {
-        /* 一次发送只回最后一个字符：输入 123456 回 6，其余丢弃。
-         * 回车不再作为命令结束，整次发送（含换行）都算同一条命令，
-         * 只在空闲约 0.2s（本次发完）后回最后一个数，不会重复回上一条。 */
-        if (s_rx_head != s_rx_tail)
-        {
-            ch = s_rx_buf[s_rx_tail];
-            s_rx_tail = (s_rx_tail + 1U) % RX_BUF_SIZE;
+        now = SysTick_GetTick();
 
-            idle_cnt = 0;              /* 有数据进来，重新开始计空闲时间 */
-
-            if ((ch == '\r') || (ch == '\n'))
-            {
-                /* 换行直接忽略，不结束、不回显：
-                 * 即使一次发送里用回车分成多行，也只回最后一个数 */
-            }
-            else
-            {
-                last_ch = ch;          /* 暂存，不断覆盖，最后留下末尾字符 */
-                has_data = 1;
-            }
-        }
-        else
+        /* 任务二：取串口命令并解析 */
+        if (USART_GetChar(&ch))
         {
-            /* 缓冲区空：累计空闲时间，超时后回本次发送的最后一个字符 */
-            if (idle_cnt < 100U)
-            {
-                idle_cnt++;
-            }
-            if ((has_data != 0) && (idle_cnt >= 20U))   /* 约 0.2s */
-            {
-                UART_SendByte(last_ch);
-                UART_SendByte('\r');
-                UART_SendByte('\n');
-                has_data = 0;
-            }
+            Command_Process(ch);
         }
 
-        /* 按键扫描 */
-        k1 = KEY1_DOWN();
-        k2 = KEY2_DOWN();
-
-        if ((k1 != 0) && (k1_last == 0))
+        /* 任务一：仅自动模式下生效，SysTick 精准 500ms */
+        if (s_auto_mode)
         {
-            LED2_PORT->ODR ^= LED2_PIN;    /* KEY1 -> LED2 翻转 */
-        }
-        if ((k2 != 0) && (k2_last == 0))
-        {
-            BEEP_PORT->ODR ^= BEEP_PIN;    /* KEY2 -> BEEP 翻转 */
-        }
+            /* 七色灯：每精准 500ms 换一色 */
+            if (now - s_rgb_last >= PERIOD_MS)
+            {
+                s_rgb_last += PERIOD_MS;
+                RGB_NextColor();
+            }
 
-        k1_last = k1;
-        k2_last = k2;
-
-        Delay_ms(10);
+            /* 蜂鸣器：每精准 500ms 响/停翻转（响 500 + 停 500） */
+            if (now - s_beep_last >= PERIOD_MS)
+            {
+                s_beep_last += PERIOD_MS;
+                BEEP_Toggle();
+            }
+        }
     }
 }
