@@ -9,4 +9,8 @@
 void     USART1_Init(void);
 uint8_t  USART_GetChar(uint8_t *ch);
 
+/* 发送：把温湿度上报到串口助手 */
+void USART_SendChar(uint8_t ch);
+void USART_SendString(const char *str);
+
 #endif

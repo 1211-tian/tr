@@ -56,3 +56,19 @@ uint8_t USART_GetChar(uint8_t *ch)
     }
     return 0;
 }
+
+/* 发送单字节：等 TXE(bit7) 置位再写 DR */
+void USART_SendChar(uint8_t ch)
+{
+    while ((USART1->SR & (1U << 7)) == 0) { }
+    USART1->DR = ch;
+}
+
+/* 发送字符串 */
+void USART_SendString(const char *str)
+{
+    while (*str != '\0')
+    {
+        USART_SendChar((uint8_t)(*str++));
+    }
+}
