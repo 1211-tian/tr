@@ -23,7 +23,10 @@ void USART1_Init(void)
     /* UE(bit13)=1, TE(bit3)=1, RE(bit2)=1, RXNEIE(bit5)=1 */
     USART1->CR1 = (1U << 13) | (1U << 3) | (1U << 2) | (1U << 5);
 
-    /* 使能 USART1 中断通道 */
+    /* 使能 USART1 中断通道。
+     * 用与裸机版完全一致的“直接写 ISER”方式：中断保持复位默认优先级 0
+     * （高于 FreeRTOS 可管理范围），ISR 内不调用任何 FreeRTOS API，
+     * 只写环形缓冲，因此绝对安全，且不受 NVIC 优先级分组配置时序影响。 */
     NVIC->ISER[USART1_IRQn >> 5] = (1U << (USART1_IRQn & 0x1FU));
 }
 

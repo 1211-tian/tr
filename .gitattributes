@@ -1,0 +1,8 @@
+# 固件与二进制资源保持字节原样，禁止换行符转换（hex 必须字节级一致才能烧录）
+*.hex   -text
+*.axf   -text
+*.bin   -text
+
+# 源码统一使用 CRLF（Keil 工程在 Windows 下的惯例）
+*.c     text eol=crlf
+*.h     text eol=crlf

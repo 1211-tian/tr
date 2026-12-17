@@ -65,3 +65,14 @@ ehthumbs.db
 
 # Other
 *.dep
+
+# Backup directories and files (local history, not part of submission)
+_bak*/
+**/_bak*/
+*.bak_*
+*.bak_diag
+
+# Legacy uncompiled task implementations (kept locally, not in the build)
+User/freertos_tasks.c
+User/freertos_tasks.h
+User/uart_task.c
